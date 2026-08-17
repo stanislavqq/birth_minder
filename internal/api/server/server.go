@@ -2,17 +2,18 @@ package server
 
 import (
 	"context"
-	"encoding/json"
+	"net/http"
+	"time"
+
 	"github.com/gorilla/mux"
 	"github.com/rs/zerolog"
 	"github.com/stanislavqq/birth_minder/internal/config"
 	"github.com/stanislavqq/birth_minder/internal/personstore"
-	"net/http"
-	"time"
 )
 
 type Server struct {
-	store *personstore.PersonStore
+	store  *personstore.PersonStore
+	logger zerolog.Logger
 }
 
 func NewServer(store *personstore.PersonStore) *Server {
@@ -22,65 +23,45 @@ func NewServer(store *personstore.PersonStore) *Server {
 }
 
 func (s *Server) Start(cfg *config.Config, ctx context.Context, logger zerolog.Logger) error {
-
-	//mux.HandleFunc("/person/", func(w http.ResponseWriter, request *http.Request) {
-	//
-	//	var res Response
-	//
-	//	if request.Method == http.MethodGet {
-	//		persons := s.store.GetPersonAll()
-	//		res = NewResponse(persons, 200)
-	//	}
-	//
-	//	w.Header().Set("Content-Type", "application/json")
-	//	json, err := res.GetJson()
-	//	if err != nil {
-	//		logger.Error().Err(err).Msg("Не удалось вставить данные в ответ_")
-	//	}
-	//
-	//	_, err = w.Write(json)
-	//	if err != nil {
-	//		logger.Error().Err(err).Msg("Не удалось вставить данные в ответ")
-	//	}
-	//})
+	s.logger = logger
 
 	r := mux.NewRouter()
-
-	r.HandleFunc("/person", func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodGet {
-			persons := s.store.GetPersonAll()
-
-			data, err := json.Marshal(persons)
-			if err != nil {
-				return
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_, err = w.Write(data)
-			if err != nil {
-				logger.Error().Err(err)
-				return
-			}
-		}
-
-	})
+	r.HandleFunc("/person", s.handleListPersons).Methods(http.MethodGet)
+	r.HandleFunc("/person", s.handleCreatePerson).Methods(http.MethodPost)
+	r.HandleFunc("/person/{id:[0-9]+}", s.handleGetPerson).Methods(http.MethodGet)
+	r.HandleFunc("/person/{id:[0-9]+}", s.handleUpdatePerson).Methods(http.MethodPut)
+	r.HandleFunc("/person/{id:[0-9]+}", s.handleDeletePerson).Methods(http.MethodDelete)
 
 	logger.Info().Msg("Инициализация http сервера")
 	srv := &http.Server{
-		Handler: r,
-		Addr:    "0.0.0.0:3333",
-		// Good practice: enforce timeouts for servers you create!
+		Handler:      withCORS(r),
+		Addr:         "0.0.0.0:3333",
 		WriteTimeout: 15 * time.Second,
 		ReadTimeout:  15 * time.Second,
 	}
-	var err error
+
 	go func() {
-		if err := srv.ListenAndServe(); err != nil {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Fatal().Err(err).Msg("Ошибка запуска http сервера")
 		}
-
-		logger.Info().Msg("http сервер готов принимать запросы")
 	}()
 
-	return err
+	logger.Info().Msg("http сервер готов принимать запросы")
+	return nil
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Max-Age", "86400")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
